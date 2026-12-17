@@ -75,3 +75,45 @@ fn the_window_scans_wall_time_roughly_doubles_with_n() {
     // Linear doubles, quadratic quadruples; 3.0 leaves room for a loaded machine.
     assert!(large / small < 3.0, "100: {small}s, 200: {large}s");
 }
+
+/// A list of 145,000 characters, with the item at each given fraction edited.
+fn long_list_docs(edited: &[f64]) -> (String, String) {
+    let words: Vec<&str> = WORDS.split(' ').collect();
+    let mut x: u32 = 3;
+    let mut items: Vec<String> = Vec::new();
+    let mut size = 0;
+    while size < 145_000 {
+        let mut item = String::from("- [ ]");
+        for _ in 0..30 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+            item.push(' ');
+            item.push_str(words[((x >> 16) as usize) % words.len()]);
+        }
+        size += item.len() + 1;
+        items.push(item);
+    }
+    let mut after = items.clone();
+    for f in edited {
+        after[(items.len() as f64 * f) as usize].push_str(" zebra quokka yak");
+    }
+    let doc = |lines: &[String]| {
+        format!("Intro.\n<!-- stay:intro001 -->\n\n{}\n<!-- stay:list0001 -->\n", lines.join("\n"))
+    };
+    (doc(&items), doc(&after))
+}
+
+// A list is one block, so a one-item edit to a long one is the shape that made
+// the quadratic ratio expensive: minutes for 145,000 characters. One edit off
+// the middle is settled by the shared prefix or suffix; an edit at the middle,
+// or two spread out, by the absence of a candidate above.
+#[test]
+fn an_edit_to_a_long_list_is_judged_in_under_two_seconds() {
+    for edited in [&[0.8][..], &[0.5], &[0.33, 0.67]] {
+        let (before, after) = long_list_docs(edited);
+        let t = Instant::now();
+        let findings = lint_diff(&before, &after);
+        let took = t.elapsed().as_secs_f64();
+        assert_eq!(findings.iter().map(|f| f.code).collect::<Vec<_>>(), ["HASH_DRIFT"]);
+        assert!(took < 2.0, "{edited:?}: {took}s");
+    }
+}

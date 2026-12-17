@@ -47,7 +47,7 @@ pub fn quote_ratio(a: &str, b: &str) -> f64 {
     raw_ratio(a, b)
 }
 
-fn cp_len(s: &str) -> usize {
+pub(crate) fn cp_len(s: &str) -> usize {
     s.chars().count()
 }
 

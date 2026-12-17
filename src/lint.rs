@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use crate::adoption::adopted_ids;
 use crate::hash::body_hash;
 use crate::parse::{parse_document, Block};
-use crate::quote::{body_score_normalized, normalize};
+use crate::quote::{body_score_normalized, cp_len, normalize};
 
 /// SPEC.md §11 (v1.11): a kept id has moved off its block when its current
 /// block scores under `RELOCATED_BELOW` against its old text and exactly one
@@ -206,9 +206,10 @@ struct Window<'a> {
     blocks: Vec<&'a Block>,
     at: BTreeMap<usize, usize>, // block address -> position in `blocks`
     owned: Vec<bool>,
+    run: Vec<usize>,                        // free blocks directly above each block
     before_hashes: BTreeMap<String, usize>, // baseline content blocks per body hash
     hashes: Vec<Option<String>>,
-    norms: Vec<Option<String>>,
+    norms: Vec<Option<(String, usize)>>, // normalized body and its length in `char`s
 }
 
 impl<'a> Window<'a> {
@@ -220,7 +221,7 @@ impl<'a> Window<'a> {
         let baseline: BTreeSet<&str> = before_idx.iter().map(|(k, _)| k.as_str()).collect();
         let blocks: Vec<&Block> = after_blocks.iter().filter(|b| b.index >= 0).collect();
         let at = blocks.iter().enumerate().map(|(i, b)| (*b as *const Block as usize, i)).collect();
-        let owned = blocks
+        let owned: Vec<bool> = blocks
             .iter()
             .map(|b| {
                 b.markers.iter().any(|mk| {
@@ -228,22 +229,42 @@ impl<'a> Window<'a> {
                 })
             })
             .collect();
+        let mut run = alloc::vec![0; blocks.len()];
+        for i in 1..blocks.len() {
+            run[i] = if owned[i - 1] { 0 } else { run[i - 1] + 1 };
+        }
         let mut before_hashes: BTreeMap<String, usize> = BTreeMap::new();
         for b in before_blocks.iter().filter(|b| b.index >= 0 && !b.content.is_empty()) {
             *before_hashes.entry(body_hash(&b.content, None)).or_insert(0) += 1;
         }
         let hashes = alloc::vec![None; blocks.len()];
         let norms = alloc::vec![None; blocks.len()];
-        Window { blocks, at, owned, before_hashes, hashes, norms }
+        Window { blocks, at, owned, run, before_hashes, hashes, norms }
     }
 
-    /// Counts the candidates directly above `block` whose normalized body
-    /// satisfies `hit`, stopping once the count passes one. A candidate is a
+    /// Whether the lengths alone show that no candidate scores [`RELOCATED_AT`]
+    /// against an old body of `lq` `char`s. A run of more blocks than the two
+    /// bodies have `char`s is not looked over, so ids piled on one block do not
+    /// each walk a long run; false then, as when undecided. Each body is
+    /// normalized once for all ids.
+    fn rules_out(&mut self, block: &Block, old: &str, lq: usize, lc: usize) -> bool {
+        self.run[self.at[&(block as *const Block as usize)]] <= lq + lc
+            && self.hits_above(block, old, 0, |_, lf| score_ceiling(lq, lf) >= RELOCATED_AT) == 0
+    }
+
+    /// Counts the candidates directly above `block` whose normalized body and
+    /// its length satisfy `hit`, stopping once the count passes `most`. A candidate is a
     /// free block between `block` and the nearest block above carrying a kept
     /// id, unless it is unchanged from a baseline block other than the one
     /// `old` names: that block was there before the edit, so the edit did not
     /// strand it.
-    fn hits_above(&mut self, block: &Block, old: &str, hit: impl Fn(&str) -> bool) -> usize {
+    fn hits_above(
+        &mut self,
+        block: &Block,
+        old: &str,
+        most: usize,
+        hit: impl Fn(&str, usize) -> bool,
+    ) -> usize {
         let own = body_hash(old, None);
         let mut i = self.at[&(block as *const Block as usize)];
         let mut hits = 0;
@@ -257,16 +278,50 @@ impl<'a> Window<'a> {
             if seen > usize::from(*h == own) {
                 continue;
             }
-            let body = self.norms[i].get_or_insert_with(|| normalize(&self.blocks[i].content));
-            if hit(body) {
+            let (body, len) = self.norms[i].get_or_insert_with(|| {
+                let body = normalize(&self.blocks[i].content);
+                let len = cp_len(&body);
+                (body, len)
+            });
+            if hit(body, *len) {
                 hits += 1;
-                if hits > 1 {
+                if hits > most {
                     break;
                 }
             }
         }
         hits
     }
+}
+
+/// A lower bound on the body score, in linear time and over `char`s, as the
+/// ratio is. The matcher takes the longest common run first, and that run is at
+/// least as long as the common prefix or the common suffix, so M in 2*M/T is at
+/// least either one.
+fn score_floor(q: &str, lq: usize, c: &str, lc: usize) -> f64 {
+    if lq == 0 || lc == 0 {
+        return 0.0;
+    }
+    let pre = q.chars().zip(c.chars()).take_while(|(x, y)| x == y).count();
+    let suf = q.chars().rev().zip(c.chars().rev()).take_while(|(x, y)| x == y).count();
+    2.0 * pre.max(suf) as f64 / (lq + lc) as f64
+}
+
+/// An upper bound on the body score of two bodies of `lq` and `lc` `char`s: M is
+/// at most the shorter body, and the containment floor (shorter over longer) is
+/// never above 2 * shorter / (shorter + longer).
+fn score_ceiling(lq: usize, lc: usize) -> f64 {
+    if lq == 0 || lc == 0 {
+        return 0.0;
+    }
+    2.0 * lq.min(lc) as f64 / (lq + lc) as f64
+}
+
+/// Whether the body score is `threshold` or more. The ratio is quadratic in the
+/// body length, so it is computed only when neither bound settles it.
+fn score_reaches(q: &str, lq: usize, c: &str, lc: usize, threshold: f64) -> bool {
+    score_ceiling(lq, lc) >= threshold
+        && (score_floor(q, lq, c, lc) >= threshold || body_score_normalized(q, c) >= threshold)
 }
 
 /// SPEC.md §11's relocation test for a kept id whose block changed: (1) its
@@ -281,7 +336,9 @@ impl<'a> Window<'a> {
 /// in the run above at most one block, so the scan costs at most the free
 /// blocks times the most kept ids any one block carries: linear while ids sit
 /// one to a block, and quadratic when an edit piles every marker onto one block.
-/// `window` yields the window, built on first use.
+/// All three clauses must hold, so the linear checks run first: an ordinary edit
+/// to a long list is settled without computing the quadratic ratio. `window`
+/// yields the window, built on first use.
 fn moved_off<'w, 'a: 'w>(
     old: &str,
     block: &Block,
@@ -289,10 +346,15 @@ fn moved_off<'w, 'a: 'w>(
 ) -> bool {
     let q = normalize(old);
     let c = normalize(&block.content);
-    if body_score_normalized(&q, &c) >= RELOCATED_BELOW || q.contains(c.as_str()) {
+    let (lq, lc) = (cp_len(&q), cp_len(&c));
+    if score_floor(&q, lq, &c, lc) >= RELOCATED_BELOW || q.contains(c.as_str()) {
         return false;
     }
-    window().hits_above(block, old, |f| body_score_normalized(&q, f) >= RELOCATED_AT) == 1
+    let window = window();
+    if window.rules_out(block, old, lq, lc) || score_reaches(&q, lq, &c, lc, RELOCATED_BELOW) {
+        return false;
+    }
+    window.hits_above(block, old, 1, |f, lf| score_reaches(&q, lq, f, lf, RELOCATED_AT)) == 1
 }
 
 /// Regeneration diff (SPEC.md §11): what an edit did to the ids. Catches the
