@@ -17,8 +17,9 @@
 //     adopts a new best on a *strictly* longer run, so the first maximal match in
 //     iteration order wins, keeping `matching_blocks` identical, not just `ratio`.
 //
-// `no_std`: the index maps are `alloc::collections::BTreeMap` (the WASM handover
-// assumes the core stays `alloc`-only; `std::collections::HashMap` is forbidden).
+// `no_std`: the index maps are `alloc::collections::BTreeMap` (the core
+// links only `alloc`, so a WASM binding can reuse it; `std::collections::HashMap`
+// is forbidden).
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;

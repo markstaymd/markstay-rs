@@ -5,10 +5,9 @@
 // implementations, so the three together are the cross-impl regression sentinel:
 // any change that breaks agreement fails one of them.
 //
-// The contract reproduced here is pinned in PLAN_RUST_IMPL.md "Conformance
-// harness contract": load spec/ then gen/ (never tree/), unknown category is a
-// failure, equality is `approx` (1e-9 float tolerance, identical key sets,
-// booleans never coerced through the numeric path).
+// The contract reproduced here: load spec/ then gen/ (never tree/), unknown
+// category is a failure, equality is `approx` (1e-9 float tolerance, identical key
+// sets, booleans never coerced through the numeric path).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -125,11 +124,11 @@ const VERIFIED_CATEGORIES: &[&str] = &[
 //
 // SPEC.md §16 keeps §5.5 and §5.6 child segmentation OPTIONAL, and only the
 // Python reference implements it, so declining `items` and `rows` is
-// conforming. Running 579 of the 580 core vectors would not be, which is why the
+// conforming. Running 590 of the 591 core vectors would not be, which is why the
 // core count is asserted rather than left to whatever happens to be on disk.
 const KNOWN_PROFILES: &[&str] = &["rows", "items"];
 const ADVERTISED_PROFILES: &[&str] = &[];
-const CORE_VECTORS: usize = 580;
+const CORE_VECTORS: usize = 591;
 
 fn verify(category: &str, v: &Value) -> (Value, Value) {
     match category {

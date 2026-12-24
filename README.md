@@ -306,8 +306,8 @@ tests/
 
 `tests/conformance.rs` loads the shared corpus at `../../conformance` (spec/ then
 gen/ then the optional profile tiers, never tree/) and recomputes every vector,
-comparing with a 1e-9 float tolerance and identical key sets. **580/580 core
-corpus vectors pass** (340 hand-authored `spec/` + 240 generated `gen/`, 22 files),
+comparing with a 1e-9 float tolerance and identical key sets. **591/591 core
+corpus vectors pass** (351 hand-authored `spec/` + 240 generated `gen/`, 22 files),
 incl. every `seqmatch` vector (152, with non-BMP) to delta 0 and the `stamp`/`mint`
 write-path vectors shared with JS/Python. The optional profiles, `rows` (SPEC.md §5.6
 table-row identity and §3.4 carrier refusals, 34 vectors) and `items` (SPEC.md §5.5

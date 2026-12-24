@@ -177,6 +177,92 @@ fn diff_reports_a_duplicated_id() {
 }
 
 #[test]
+fn diff_names_the_duplication_of_an_id_doubled_in_the_baseline() {
+    // The corpus compares codes, not messages, so the wording is pinned here.
+    let after = "A.\n<!-- stay:a -->\n";
+    for before in
+        ["A.\n<!-- stay:a -->\n<!-- stay:a -->\n", "A.\n<!-- stay:a -->\n\nB.\n<!-- stay:a -->\n"]
+    {
+        let findings = lint_diff(before, after);
+        assert_eq!(codes_sorted(&findings), ["NEW_ID"]);
+        assert_eq!(
+            findings[0].message,
+            "id a is duplicated in the baseline (carried 2 times), \
+             so it is not checked for drift or relocation"
+        );
+    }
+    assert_eq!(lint_diff("A.\n", after)[0].message, "id a is new (not in the baseline)");
+}
+
+#[test]
+fn diff_says_where_the_baseline_carried_an_id_that_is_new_as_a_block_stay() {
+    // The corpus compares codes, not messages, so the wording is pinned here.
+    let item = |c: &str| format!("- alpha{c}\n- beta\n");
+    let row = |c: &str| format!("| h |\n|---|\n| a{c} |\n");
+    let child = " <!-- stay:c1 subhash=sha256:1122 -->";
+    let stay = "<!-- stay:c1 -->\n";
+    let on_child = "was on a child marker in the baseline";
+    for (before, after, why) in [
+        (item(child), item("") + stay, on_child),
+        (row(child), row("") + stay, on_child),
+        (
+            item(&child.repeat(2)),
+            item("") + stay,
+            "is duplicated in the baseline (carried 2 times)",
+        ),
+        // Both kinds: every marker counts, not just the block ones.
+        (
+            item(child) + stay + stay,
+            item("") + stay,
+            "is duplicated in the baseline (carried 3 times)",
+        ),
+        (
+            format!("{stay}\nA.\n"),
+            format!("A.\n{stay}"),
+            "was on a marker attached to no block in the baseline",
+        ),
+    ] {
+        let findings = lint_diff(&before, &after);
+        assert_eq!(codes_sorted(&findings), ["NEW_ID"]);
+        assert_eq!(ids_for(&findings, "NEW_ID"), ["c1"]);
+        assert_eq!(
+            findings[0].message,
+            format!("id c1 {why}, so it is not checked for drift or relocation")
+        );
+    }
+    // One block stay beside a child marker is a baseline block to test against.
+    assert!(lint_diff(&(item(child) + stay), &(item("") + stay)).is_empty());
+}
+
+#[test]
+fn diff_says_what_still_carries_a_dropped_block_id() {
+    // The corpus compares codes, not messages, so the wording is pinned here.
+    let item = |c: &str| format!("- alpha{c}\n- beta\n");
+    let row = |c: &str| format!("| h |\n|---|\n| a{c} |\n");
+    let child = " <!-- stay:c1 subhash=sha256:1122 -->";
+    let stay = "<!-- stay:c1 -->\n";
+    let before = format!("A.\n{stay}");
+    for (after, what) in [
+        (item(child), "only a child marker carries it"),
+        (row(child), "only a child marker carries it"),
+        (format!("{stay}\nA.\n"), "only a marker attached to no block carries it"),
+        (format!("{stay}\n{}", item(child)), "2 markers carry it, none of them a block stay"),
+    ] {
+        let findings = lint_diff(&before, &after);
+        assert_eq!(codes_sorted(&findings), ["DROPPED_ID"]);
+        assert_eq!(ids_for(&findings, "DROPPED_ID"), ["c1"]);
+        assert_eq!(
+            findings[0].message,
+            format!("id c1 was a block stay in the baseline, but after the edit {what}")
+        );
+    }
+    assert_eq!(
+        lint_diff(&before, "A.\n")[0].message,
+        "id c1 was in the baseline but is gone after the edit (silent loss)"
+    );
+}
+
+#[test]
 fn diff_reports_a_new_id_as_info_not_error() {
     let before = "A.\n<!-- stay:a -->\n";
     let after = "A.\n<!-- stay:a -->\n\nBrand new block.\n<!-- stay:c -->\n";

@@ -3,7 +3,7 @@
 // SPEC.md pins hash normalization (§8), block segmentation (§5), and §9 matching
 // normalization to ASCII whitespace and ASCII-only case folding, so a second
 // implementation reproduces hashing and recovery exactly without a Unicode
-// whitespace set or case-fold table (SPEC_DECISIONS.md). One definition here,
+// whitespace set or case-fold table. One definition here,
 // used by hash/segment/parse/quote, mirrors the Python reference's
 // `rstrip(" \t\f\v")`, `strip(" \t\f\v")`, and the §9 `normalize` ASCII rules.
 

@@ -387,6 +387,9 @@ fn diff_blocks(
     let before: Vec<(String, &Block)> =
         before_idx.iter().filter(|(_, v)| v.len() == 1).map(|(k, v)| (k.clone(), v[0])).collect();
     let after = id_index(after_blocks);
+    // Every marker, whatever it sits on, with whether it is a child's.
+    let before_markers = stay_marker_ids(before_blocks);
+    let after_markers = stay_marker_ids(after_blocks);
     let mut findings: Vec<Finding> = Vec::new();
 
     let before_has = |id: &str| before.iter().any(|(k, _)| k == id);
@@ -396,7 +399,8 @@ fn diff_blocks(
     // DROPPED: in baseline, gone after. SPEC.md §16 (v1.10): a block stay
     // rewritten in place as its list item's child stay is kept, and said so:
     // the test is lexical, so a shape it misjudges is printed rather than
-    // passed in silence.
+    // passed in silence. A child or an orphan marker is not a block stay, so an
+    // id only those carry is dropped too, and the message says what carries it.
     let gone: Vec<String> = before
         .iter()
         .filter(|(mid, _)| after_get(mid).is_none())
@@ -417,13 +421,29 @@ fn diff_blocks(
                 None,
             ));
         } else {
-            findings.push(finding(
-                Level::Error,
-                "DROPPED_ID",
-                format!("id {} was in the baseline but is gone after the edit (silent loss)", mid),
-                Some(mid.clone()),
-                None,
-            ));
+            let on: Vec<bool> =
+                after_markers.iter().filter(|(k, _)| *k == mid).map(|(_, child)| *child).collect();
+            let what = match on[..] {
+                [] => None,
+                [true] => Some(String::from("only a child marker carries it")),
+                [false] => Some(String::from("only a marker attached to no block carries it")),
+                _ => Some(format!("{} markers carry it, none of them a block stay", on.len())),
+            };
+            let message = match what {
+                None => {
+                    format!(
+                        "id {} was in the baseline but is gone after the edit (silent loss)",
+                        mid
+                    )
+                }
+                Some(what) => {
+                    format!(
+                        "id {} was a block stay in the baseline, but after the edit {}",
+                        mid, what
+                    )
+                }
+            };
+            findings.push(finding(Level::Error, "DROPPED_ID", message, Some(mid.clone()), None));
         }
     }
 
@@ -445,16 +465,29 @@ fn diff_blocks(
         }
     }
 
-    // NEW: not in baseline.
+    // NEW: not in baseline. An id the baseline duplicates is not tested
+    // (SPEC.md §11), and one it carried only on a child or an orphan marker has
+    // no baseline block to test against, so both land here and the message says
+    // why.
     for (mid, _) in &after {
         if !before_has(mid) {
-            findings.push(finding(
-                Level::Info,
-                "NEW_ID",
-                format!("id {} is new (not in the baseline)", mid),
-                Some(mid.clone()),
-                None,
-            ));
+            let on: Vec<bool> =
+                before_markers.iter().filter(|(k, _)| k == mid).map(|(_, child)| *child).collect();
+            let why = match on[..] {
+                [] => None,
+                [true] => Some(String::from("was on a child marker in the baseline")),
+                [false] => {
+                    Some(String::from("was on a marker attached to no block in the baseline"))
+                }
+                _ => Some(format!("is duplicated in the baseline (carried {} times)", on.len())),
+            };
+            let message = match why {
+                None => format!("id {} is new (not in the baseline)", mid),
+                Some(why) => {
+                    format!("id {} {}, so it is not checked for drift or relocation", mid, why)
+                }
+            };
+            findings.push(finding(Level::Info, "NEW_ID", message, Some(mid.clone()), None));
         }
     }
 
@@ -533,8 +566,6 @@ fn diff_blocks(
     // reported as its container's stay). Lexical: the id sat on exactly one
     // marker in the baseline, that marker carried `subhash`, and no marker of
     // any kind carries it after the edit.
-    let before_markers = stay_marker_ids(before_blocks);
-    let after_markers = stay_marker_ids(after_blocks);
     for (mid, child) in &before_markers {
         if !*child {
             continue;

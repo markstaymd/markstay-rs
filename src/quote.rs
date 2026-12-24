@@ -33,7 +33,7 @@ pub struct BestMatch {
 /// §9 matching normalization: trim, collapse ASCII whitespace runs to a single
 /// space, then lowercase ASCII letters. Capitalization and reflowed line breaks
 /// (common after an LLM edit) must not register as differences. Pinned to ASCII
-/// (SPEC.md §9 / SPEC_DECISIONS.md): non-ASCII passes through unchanged and
+/// (SPEC.md §9): non-ASCII passes through unchanged and
 /// identical across implementations.
 pub fn normalize(text: &str) -> String {
     ascii_lower(&ascii_collapse(ascii_trim(text)))
