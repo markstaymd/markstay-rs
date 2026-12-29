@@ -8,11 +8,12 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::code::{code_lines, marker_outside_code};
+use crate::code::{code_lines_after_mark, marker_outside_code};
 use crate::hash::{normalize_body, normalize_newlines};
 use crate::markers::MarkerRecord;
 use crate::parse::{document_marker_records, line_starts, strip_record_ranges};
 use crate::segment::{blank_frontmatter, segment_blank_line};
+use crate::text::split_mark;
 
 fn is_space_tab(b: u8) -> bool {
     b == b' ' || b == b'\t'
@@ -149,11 +150,12 @@ struct View {
 /// carriers sit in, each with whether no other content block shares its body.
 /// Carriers are built for `ids` alone and share their block's stripped source,
 /// so the cost stays linear in the document however many markers it holds or
-/// adopts.
+/// adopts. `md` starts after a leading byte-order mark, so an offset here is the same
+/// in a marked and an unmarked version of one document.
 fn adoption_view(md: &str, ids: &BTreeSet<&str>) -> View {
     let normalized = normalize_newlines(md);
     let text = blank_frontmatter(&normalized).into_owned();
-    let code = code_lines(&text);
+    let code = code_lines_after_mark(&text);
     let records: Vec<MarkerRecord> = document_marker_records(md, &normalized, &text)
         .into_iter()
         .filter(|r| marker_outside_code(&r.marker, &code) && !r.marker.malformed)
@@ -287,11 +289,12 @@ fn adoption_view(md: &str, ids: &BTreeSet<&str>) -> View {
 
 /// The ids among `ids` whose block stay was rewritten in place as a child stay
 /// (SPEC.md §16, v1.10): one plain marker before and one `subhash` marker after,
-/// in the same place in an unchanged list block that no other block duplicates.
+/// in the same place in an unchanged list block that no other block duplicates. A
+/// byte-order mark opening either version is set aside first (§5.7).
 pub fn adopted_ids(before_md: &str, after_md: &str, ids: &[String]) -> BTreeSet<String> {
     let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
-    let b = adoption_view(before_md, &wanted);
-    let a = adoption_view(after_md, &wanted);
+    let b = adoption_view(split_mark(before_md).1, &wanted);
+    let a = adoption_view(split_mark(after_md).1, &wanted);
     let mut same: BTreeMap<(usize, usize), bool> = BTreeMap::new(); // compared once each
     let mut out = BTreeSet::new();
     for mid in ids {

@@ -124,7 +124,8 @@ fn is_yamlish_line(ln: &str) -> bool {
 /// recognition, unchanged.
 ///
 /// Lines are replaced one-for-one with empty lines, so every line number the caller
-/// reports is unchanged. Crate-internal: not part of the public API.
+/// reports is unchanged. `text` is LF-normalized and starts after a leading
+/// byte-order mark (§5.7). Crate-internal: not part of the public API.
 pub(crate) fn blank_frontmatter(text: &str) -> Cow<'_, str> {
     let lines: Vec<&str> = text.split('\n').collect();
     if lines.first().is_none_or(|ln| !is_frontmatter_open(ln)) {
@@ -157,7 +158,8 @@ pub(crate) fn blank_frontmatter(text: &str) -> Cow<'_, str> {
 }
 
 /// The last line of a leading span a writer must not write into (SPEC.md §5.3,
-/// v1.11), or `None`. `text` is LF-normalized. Port of `frontmatter_write_refusal`
+/// v1.11), or `None`. `text` is LF-normalized and starts after a leading
+/// byte-order mark (§5.7). Port of `frontmatter_write_refusal`
 /// from impl/py/src/markstay/lint.py.
 ///
 /// The span is one [`blank_frontmatter`] rejects, so readers segment it as ordinary
@@ -198,6 +200,10 @@ pub(crate) fn frontmatter_write_refusal(text: &str) -> Option<usize> {
 /// by blank lines or the document edges. Returns `(start_line_1based, chunk)`
 /// spans in document order. A blank line is empty or only ASCII whitespace
 /// (SPEC.md §5).
+///
+/// This reads the string literally. It expects text that is already LF-normalized,
+/// with a leading byte-order mark (§5.7) set aside and frontmatter (§5.3) blanked;
+/// a U+FEFF at the start is text here. [`crate::parse_document`] does all three.
 pub fn segment_blank_line(text: &str) -> Vec<(usize, String)> {
     let mut chunks: Vec<(usize, String)> = Vec::new();
     let mut cur: Vec<&str> = Vec::new();

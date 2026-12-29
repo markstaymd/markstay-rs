@@ -9,18 +9,19 @@
 // category is a failure, equality is `approx` (1e-9 float tolerance, identical key
 // sets, booleans never coerced through the numeric path).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
 use markstay::{
-    best_match, body_hash, body_score, build_anchors, check_entries, context_bonus, find_markers,
-    lint_diff, lint_document, matching_blocks, mint_id, normalize_body, parse_document,
-    preserve_wrap, quote_ratio, ratio, repair_duplicates, resolve, restamp, sort_findings, stamp,
-    Block, CommitEntry, Finding, Marker, RestampOptions, Selector, StampOptions, Syntax,
-    DEFAULT_ALPHABET, DEFAULT_HASH_LENGTH, DEFAULT_MARGIN, DEFAULT_THRESHOLD, PRESERVE_INSTRUCTION,
-    PRESERVE_RETURN_ONLY,
+    best_match, body_hash, body_score, build_anchors, check_entries, code_lines, context_bonus,
+    fence_state, find_markers, lint_diff, lint_document, matching_blocks, mint_id, normalize_body,
+    parse_document, preserve_wrap, quote_ratio, ratio, repair_duplicates, resolve, restamp,
+    sort_findings, stamp, Block, CommitEntry, Finding, Marker, RestampOptions, Selector,
+    StampOptions, Syntax, DEFAULT_ALPHABET, DEFAULT_HASH_LENGTH, DEFAULT_MARGIN, DEFAULT_THRESHOLD,
+    PRESERVE_INSTRUCTION, PRESERVE_RETURN_ONLY,
 };
 
 const TOL: f64 = 1e-9;
@@ -124,11 +125,11 @@ const VERIFIED_CATEGORIES: &[&str] = &[
 //
 // SPEC.md §16 keeps §5.5 and §5.6 child segmentation OPTIONAL, and only the
 // Python reference implements it, so declining `items` and `rows` is
-// conforming. Running 590 of the 591 core vectors would not be, which is why the
+// conforming. Running 613 of the 614 core vectors would not be, which is why the
 // core count is asserted rather than left to whatever happens to be on disk.
 const KNOWN_PROFILES: &[&str] = &["rows", "items"];
 const ADVERTISED_PROFILES: &[&str] = &[];
-const CORE_VECTORS: usize = 591;
+const CORE_VECTORS: usize = 614;
 
 fn verify(category: &str, v: &Value) -> (Value, Value) {
     match category {
@@ -419,10 +420,10 @@ fn corpus_dir() -> PathBuf {
         .expect("conformance dir resolves")
 }
 
-fn corpus_files() -> Vec<(String, PathBuf)> {
+fn corpus_files(tiers: &[&str]) -> Vec<(String, PathBuf)> {
     let root = corpus_dir();
     let mut files = Vec::new();
-    for tier in ["spec", "gen", "rows"] {
+    for &tier in tiers {
         let dir = root.join(tier);
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
@@ -450,7 +451,7 @@ fn corpus_files() -> Vec<(String, PathBuf)> {
 
 #[test]
 fn corpus() {
-    let files = corpus_files();
+    let files = corpus_files(&["spec", "gen", "rows"]);
     assert!(!files.is_empty(), "no corpus files found under conformance/spec or conformance/gen");
 
     let mut total = 0usize;
@@ -521,4 +522,161 @@ fn corpus() {
         total,
         failures.join("\n")
     );
+}
+
+// --- a leading byte-order mark (SPEC.md §5.7, v1.13) -------------------------
+//
+// The rule's own claim, over every document the corpus holds: one mark in front of
+// a document that does not already open with one changes nothing but the output's
+// first character. Here rather than in byte_order_mark.rs because this file is the
+// one that knows where the corpus lives.
+
+const MARK: &str = "\u{feff}";
+
+/// Every distinct document in the corpus that does not itself open with the mark.
+/// `tree/` holds documents too; it is read when it is there, and only its text is
+/// used, so what this core declines about the tier does not matter.
+fn corpus_documents() -> Vec<String> {
+    let mut docs: BTreeSet<String> = BTreeSet::new();
+    let mut take = |holder: &Value| {
+        for field in ["doc", "text", "input", "before", "after", "document"] {
+            if let Some(doc) = holder[field].as_str() {
+                docs.insert(doc.to_string());
+            }
+        }
+    };
+    for (_, path) in corpus_files(&["spec", "gen", "rows", "tree"]) {
+        let data: Value =
+            serde_json::from_str(&fs::read_to_string(path).expect("read corpus file"))
+                .expect("parse corpus json");
+        for v in data["vectors"].as_array().expect("vectors array") {
+            take(v);
+            v["entries"].as_array().into_iter().flatten().for_each(&mut take);
+        }
+    }
+    docs.into_iter().filter(|doc| !doc.starts_with(MARK)).collect()
+}
+
+/// All a block says about itself, a column on line 1 counting `mark`.
+fn shape(blocks: &[Block], mark: &str) -> Vec<String> {
+    blocks
+        .iter()
+        .map(|b| {
+            let markers: Vec<_> = b
+                .markers
+                .iter()
+                .map(|m| {
+                    let column = m.column - if m.line == 1 { mark.len() } else { 0 };
+                    (marker_value(m), m.subhash.clone(), m.has_subhash, column)
+                })
+                .collect();
+            let hash = body_hash(&b.content, None);
+            format!("{:?}", (&b.content, hash, b.line, b.index, markers))
+        })
+        .collect()
+}
+
+fn findings_shape(findings: &[Finding]) -> Vec<String> {
+    findings.iter().map(|f| format!("{f:?}")).collect()
+}
+
+#[test]
+fn one_mark_changes_no_block_line_hash_or_finding() {
+    let docs = corpus_documents();
+    assert!(docs.len() > 450, "only {} corpus documents", docs.len());
+    println!("\n{} corpus documents compared with one mark in front", docs.len());
+    for doc in &docs {
+        let marked = format!("{MARK}{doc}");
+        let (blocks, findings) = lint_document(doc);
+        let (marked_blocks, marked_findings) = lint_document(&marked);
+        assert_eq!(shape(&marked_blocks, MARK), shape(&blocks, ""), "{doc:?}");
+        assert_eq!(shape(&parse_document(&marked), MARK), shape(&blocks, ""), "{doc:?}");
+        assert_eq!(findings_shape(&marked_findings), findings_shape(&findings), "{doc:?}");
+
+        let same = findings_shape(&lint_diff(doc, doc));
+        for (before, after) in [(doc, &marked), (&marked, doc), (&marked, &marked)] {
+            assert_eq!(findings_shape(&lint_diff(before, after)), same, "{doc:?}");
+        }
+
+        assert_eq!(fence_state(&marked), fence_state(doc), "{doc:?}");
+        let mut code = code_lines(&marked);
+        for (start, end) in code.spans.get_mut(&1).into_iter().flatten() {
+            *start -= MARK.len();
+            *end -= MARK.len();
+        }
+        assert_eq!(code, code_lines(doc), "{doc:?}");
+
+        let anchors = build_anchors(doc);
+        let marked_anchors = build_anchors(&marked);
+        assert_eq!(format!("{marked_anchors:?}"), format!("{anchors:?}"), "{doc:?}");
+        let land = |after: &str| {
+            format!("{:?}", resolve(&anchors, after, DEFAULT_THRESHOLD, DEFAULT_MARGIN))
+        };
+        assert_eq!(land(&marked), land(doc), "{doc:?}");
+    }
+}
+
+/// The documents above are each compared with themselves. These are the corpus's own
+/// edits, so drops, drift, relocations, adoptions and every resolution tier are
+/// reached with a mark on either side.
+#[test]
+fn one_mark_on_either_side_of_an_edit_changes_no_finding_or_resolution() {
+    let mut pairs = 0usize;
+    for (_, path) in corpus_files(&["spec", "gen", "rows"]) {
+        let data: Value =
+            serde_json::from_str(&fs::read_to_string(path).expect("read corpus file"))
+                .expect("parse corpus json");
+        for v in data["vectors"].as_array().expect("vectors array") {
+            let (Some(before), Some(after)) = (v["before"].as_str(), v["after"].as_str()) else {
+                continue;
+            };
+            if before.starts_with(MARK) || after.starts_with(MARK) {
+                continue;
+            }
+            pairs += 1;
+            let outcome = |before: &str, after: &str| {
+                let landed =
+                    resolve(&build_anchors(before), after, DEFAULT_THRESHOLD, DEFAULT_MARGIN);
+                (findings_shape(&lint_diff(before, after)), format!("{landed:?}"))
+            };
+            let want = outcome(before, after);
+            for (x, y) in [(MARK, ""), ("", MARK), (MARK, MARK)] {
+                let got = outcome(&format!("{x}{before}"), &format!("{y}{after}"));
+                assert_eq!(got, want, "{} {x:?} {y:?}", v["name"]);
+            }
+        }
+    }
+    assert!(pairs > 100, "only {pairs} corpus edits");
+    println!("\n{pairs} corpus edits compared with a mark on either side");
+}
+
+#[test]
+fn every_writer_keeps_one_mark_and_adds_none() {
+    let minter = || {
+        let mut n = 0usize;
+        move || {
+            n += 1;
+            format!("new{n}")
+        }
+    };
+    let add = RestampOptions { hash_length: None, add_missing: true };
+    for doc in &corpus_documents() {
+        let marked = format!("{MARK}{doc}");
+        let mut plain = stamp(doc, &StampOptions::default(), minter());
+        assert!(!plain.text.starts_with(MARK), "{doc:?}");
+        plain.text.insert_str(0, MARK);
+        let kept = stamp(&marked, &StampOptions::default(), minter());
+        assert_eq!(format!("{kept:?}"), format!("{plain:?}"), "{doc:?}");
+
+        let mut plain = restamp(doc, &add);
+        assert!(!plain.text.starts_with(MARK), "{doc:?}");
+        plain.text.insert_str(0, MARK);
+        assert_eq!(format!("{:?}", restamp(&marked, &add)), format!("{plain:?}"), "{doc:?}");
+
+        let mut plain = repair_duplicates(doc, minter());
+        assert!(!plain.text.starts_with(MARK), "{doc:?}");
+        plain.text.insert_str(0, MARK);
+        let kept = repair_duplicates(&marked, minter());
+        assert_eq!(format!("{kept:?}"), format!("{plain:?}"), "{doc:?}");
+    }
 }

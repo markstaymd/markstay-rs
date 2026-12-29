@@ -515,3 +515,25 @@ fn stamp_names_a_refused_frontmatter_shaped_span_on_stderr_and_exits_zero() {
     let _ = fs::remove_file(&shaped);
     let _ = fs::remove_file(&plain);
 }
+
+// --- a leading byte-order mark (SPEC.md §5.7) --------------------------------
+
+#[test]
+fn a_byte_order_mark_survives_every_verb_that_prints_a_document() {
+    // A line-1 fence, a duplicate id after it, and CRLF, behind one mark.
+    let doc = "\u{feff}```\r\ncode\r\n```\r\n<!-- stay:a -->\r\n\r\nTwo.\r\n<!-- stay:a -->\r\n";
+    let p = tmp_md("mark", doc);
+    let path = p.to_str().unwrap();
+    for verb in ["stamp", "restamp", "repair"] {
+        let out = stdout(&[verb, path]);
+        assert!(out.starts_with("\u{feff}```\ncode\n"), "{verb}: {out:?}");
+        assert_eq!(exit_code(&[verb, "-w", path]), 0, "{verb}");
+        let written = std::fs::read_to_string(&p).expect("read back");
+        assert!(written.starts_with("\u{feff}```\n"), "{verb} -w: {written:?}");
+    }
+    let wrapped = stdout(&["preserve", "--wrap", path]);
+    let linted = exit_code(&["lint", path]);
+    std::fs::remove_file(&p).ok();
+    assert!(wrapped.contains("\n---\n\n\u{feff}```\n"), "{wrapped:?}");
+    assert_eq!(linted, 0, "repair -w renamed the duplicate behind the mark");
+}

@@ -9,6 +9,17 @@
 
 use alloc::string::String;
 
+/// Split a document into its leading byte-order mark and the rest (SPEC.md §5.7,
+/// v1.13). The first part is one U+FEFF or empty; a second one is ordinary text
+/// and stays in the rest.
+///
+/// This is the only place the crate sets a mark aside. Each public function that
+/// takes a document splits it once, and the code that reads the rest never calls a
+/// public document function in turn, so no document loses two.
+pub(crate) fn split_mark(text: &str) -> (&str, &str) {
+    text.split_at(if text.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 })
+}
+
 /// ASCII whitespace *within a line* (no newlines): space, tab, form feed,
 /// vertical tab. Mirrors Python `rstrip(" \t\f\v")` / JS `[ \t\f\v]`.
 #[inline]

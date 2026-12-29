@@ -16,16 +16,17 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::code::{
-    code_lines, fence_state, marker_outside_code, strip_markers_outside_code, CodeMask,
+    code_lines_after_mark, fence_state_after_mark, marker_outside_code, strip_markers_outside_code,
+    CodeMask,
 };
 use crate::hash::{body_hash, normalize_newlines};
 use crate::id::is_id_charset;
 use crate::markers::{
     find_hash_hex_span, find_markers, find_stay_span, is_id_byte, rewrite_markers, Marker, Syntax,
 };
-use crate::parse::parse_document;
+use crate::parse::parse_after_mark;
 use crate::segment::{blank_frontmatter, frontmatter_write_refusal, segment_blank_line};
-use crate::text::ascii_trim;
+use crate::text::{ascii_trim, split_mark};
 
 /// Default truncation for a freshly written hash (§8 permits any prefix). 12 hex =
 /// 48 bits, enough to make an accidental same-prefix collision within one document
@@ -236,6 +237,13 @@ fn mint_unique(used: &mut BTreeSet<String>, new_id: &mut dyn FnMut() -> String) 
     }
 }
 
+/// A writer's output with the byte-order mark it set aside back in front (SPEC.md
+/// §5.7): kept when the input had one, never added.
+fn with_mark(mark: &str, mut text: String) -> String {
+    text.insert_str(0, mark);
+    text
+}
+
 struct PendingBlock {
     /// 1-based first line.
     start: usize,
@@ -254,18 +262,30 @@ struct PendingBlock {
 /// well-formed id are left untouched, and block bodies are never modified.
 ///
 /// Returns [`StampResult`] with LF-normalized `text` and `minted` `[{id, line}]`.
-pub fn stamp(md: &str, opts: &StampOptions, mut new_id: impl FnMut() -> String) -> StampResult {
+/// A leading byte-order mark is no part of any block and stays the first character
+/// of `text` (§5.7).
+pub fn stamp(md: &str, opts: &StampOptions, new_id: impl FnMut() -> String) -> StampResult {
+    let (mark, rest) = split_mark(md);
+    let result = stamp_after_mark(rest, opts, new_id);
+    StampResult { text: with_mark(mark, result.text), ..result }
+}
+
+fn stamp_after_mark(
+    md: &str,
+    opts: &StampOptions,
+    mut new_id: impl FnMut() -> String,
+) -> StampResult {
     let norm = normalize_newlines(md);
     let blanked = blank_frontmatter(&norm).into_owned();
     // SPEC.md §5.3 (v1.11): lines 1 to `frontmatter_end` are YAML to a frontmatter
     // reader even though recognition rejected them, so nothing is inserted there.
     let frontmatter_end = frontmatter_write_refusal(&norm);
     // SPEC.md §3.3, computed on the blanked text so it agrees line-for-line with
-    // what `parse_document` sees. `open_after` is the writer's half of the rule: a
+    // what `parse_after_mark` sees. `open_after` is the writer's half of the rule: a
     // marker appended after a line a fence is still open on lands *inside the
     // listing*, which is how this project's own §4 grammar block acquired a real
     // marker in the middle of its ABNF.
-    let fences = fence_state(&blanked);
+    let fences = fence_state_after_mark(&blanked);
     // §3.5: the closed inline code spans join the fence lines in the reader's
     // mask, so a block quoting an example inline is unstamped like a fence.
     let code = CodeMask::from_fence(&blanked, fences.inside.clone());
@@ -284,7 +304,7 @@ pub fn stamp(md: &str, opts: &StampOptions, mut new_id: impl FnMut() -> String) 
 
     // Walk blank-line chunks, mirroring parse.rs attachment, but keep each content
     // block's last source line so a marker can be inserted right after it. Leading
-    // frontmatter is blanked first, exactly as parse_document does it, so the write
+    // frontmatter is blanked first, exactly as parse.rs does it, so the write
     // path never mints an id for document metadata: a marker stamped there would
     // have no block to attach to and lint would (correctly) call it an orphan.
     // Blanking is line-for-line, so the insertion points below still index `norm`.
@@ -386,14 +406,22 @@ pub fn stamp(md: &str, opts: &StampOptions, mut new_id: impl FnMut() -> String) 
 /// the stored precision, or `opts.hash_length` if given), rewrite it to the
 /// current value. With `opts.add_missing`, markers carrying no hash gain one.
 ///
-/// Returns [`RestampResult`] with LF-normalized `text` and the `refreshed` ids.
+/// Returns [`RestampResult`] with LF-normalized `text` and the `refreshed` ids. A
+/// leading byte-order mark is in no hash and stays the first character of `text`
+/// (§5.7).
 pub fn restamp(md: &str, opts: &RestampOptions) -> RestampResult {
+    let (mark, rest) = split_mark(md);
+    let result = restamp_after_mark(rest, opts);
+    RestampResult { text: with_mark(mark, result.text), ..result }
+}
+
+fn restamp_after_mark(md: &str, opts: &RestampOptions) -> RestampResult {
     let norm = normalize_newlines(md);
 
     // id -> the block body it identifies (first occurrence wins; a duplicate id is
     // a separate lint error and is left for repair_duplicates).
     let mut content_by_id: BTreeMap<String, String> = BTreeMap::new();
-    for b in parse_document(&norm) {
+    for b in parse_after_mark(&norm) {
         if b.index < 0 {
             continue;
         }
@@ -411,7 +439,7 @@ pub fn restamp(md: &str, opts: &RestampOptions) -> RestampResult {
     // §3.3: an illustrative marker in a fence is not this document's marker, and
     // rewriting its `hash=` to the digest of the fence around it is the defect that
     // opened the rule.
-    let code = code_lines(&blank_frontmatter(&norm));
+    let code = code_lines_after_mark(&blank_frontmatter(&norm));
     let text = rewrite_markers(
         &norm,
         |mk: &Marker| {
@@ -447,9 +475,16 @@ pub fn restamp(md: &str, opts: &RestampOptions) -> RestampResult {
 /// so its hash stays valid and is left as-is.
 ///
 /// Returns [`RepairResult`] with LF-normalized `text` and `renamed` `[{from, to}]`.
-pub fn repair_duplicates(md: &str, mut new_id: impl FnMut() -> String) -> RepairResult {
+/// A leading byte-order mark stays the first character of `text` (§5.7).
+pub fn repair_duplicates(md: &str, new_id: impl FnMut() -> String) -> RepairResult {
+    let (mark, rest) = split_mark(md);
+    let result = repair_after_mark(rest, new_id);
+    RepairResult { text: with_mark(mark, result.text), ..result }
+}
+
+fn repair_after_mark(md: &str, mut new_id: impl FnMut() -> String) -> RepairResult {
     let norm = normalize_newlines(md);
-    let blocks = parse_document(&norm);
+    let blocks = parse_after_mark(&norm);
 
     let mut used: BTreeSet<String> = BTreeSet::new();
     let mut count: BTreeMap<String, usize> = BTreeMap::new();
@@ -480,7 +515,7 @@ pub fn repair_duplicates(md: &str, mut new_id: impl FnMut() -> String) -> Repair
     let mut renamed: Vec<Renamed> = Vec::new();
     // §3.3: an id shown in a fenced example is an example, not a second use of
     // that id, so it is never renamed.
-    let code = code_lines(&blank_frontmatter(&norm));
+    let code = code_lines_after_mark(&blank_frontmatter(&norm));
     let text = rewrite_markers(
         &norm,
         |mk: &Marker| {

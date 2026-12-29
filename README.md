@@ -3,12 +3,12 @@
 [![crates.io](https://img.shields.io/crates/v/markstay)](https://crates.io/crates/markstay)
 [![docs.rs](https://img.shields.io/docsrs/markstay)](https://docs.rs/markstay)
 [![tests](https://img.shields.io/github/actions/workflow/status/markstaymd/markstay-rs/test.yml?label=tests)](https://github.com/markstaymd/markstay-rs/actions/workflows/test.yml)
-[![spec](https://img.shields.io/badge/spec-v1.12-blue)](https://markstay.org)
+[![spec](https://img.shields.io/badge/spec-v1.13-blue)](https://markstay.org)
 ![no_std](https://img.shields.io/badge/no__std-alloc-orange)
 ![License](https://img.shields.io/crates/l/markstay)
 
 A fourth, independent implementation of the [markstay spec](https://markstay.org)
-(v1.12), in zero-dependency Rust. markstay is a source-level identity primitive for
+(v1.13), in zero-dependency Rust. markstay is a source-level identity primitive for
 Markdown blocks: an id token that **stays** bound to its block across edits (marker
 `stay:`), so a reference to a block survives the document being rewritten,
 including by an LLM.
@@ -41,6 +41,37 @@ Refreshing a hash or repairing an id keeps an existing same-line marker in place
 as §3.4 permits. The §16 compatibility rules above still apply to child-stamped
 input. The optional `OUTSIDE_SUBSET` advisory requires a §5.2 parser and is not
 implemented by this parser-free core.
+
+**A leading byte-order mark (§5.7, v1.13).** One U+FEFF that opens a document is not
+part of it. It is set aside before fences, code spans, frontmatter, segmentation and
+hashing are read, so a document and the same document behind a mark have the same
+blocks, line numbers, hashes and findings. `stamp`, `restamp` and `repair_duplicates`
+put it back as the first character of `text` when the input had it, and never add one.
+Only one is set aside: a second one, and a U+FEFF anywhere else, is ordinary text and
+is hashed. Three contracts follow:
+
+- **Pass a document with its mark on.** Every function that takes a document applies
+  the rule itself: `parse_document`, `lint_document`, `lint_diff`, `adopted_ids`,
+  `build_anchors`, `resolve`, `check_entries`, the three writers, `code_lines` and
+  `fence_state`. Stripping it yourself first is harmless unless the document opens with
+  two, where the second would then be taken for the document's own. For the same
+  reason, `code_lines` and `fence_state` given a *slice* that begins with U+FEFF read
+  it as a document and set that character aside, though inside its document it was
+  text.
+- **Columns index the text you passed.** On line 1 of a marked document the spans of
+  `code_lines` count the mark's three bytes, as `Marker::column` does from
+  `find_markers` and from `parse_document`, so any of them can be compared with
+  another over one text.
+- **`segment_blank_line`, `find_markers` and `body_hash` read the string they are
+  given**, and to them a leading U+FEFF is text. `segment_blank_line` expects text after
+  the mark, LF-normalized and with frontmatter blanked.
+
+**Migration:** in a document that opens with a mark, a stay on the block whose text
+held it drifts once, and a `restamp` clears it. Where the mark was all of that block's
+text or stood before frontmatter, that first block is gone and a stay on it usually
+becomes an orphan. Where
+line 1 opened a fence that the mark was hiding, a stay can also change block or stop
+being read. A `restamp` puts neither back, so lint such a document before restamping it.
 
 ## Why a Rust port (and what it is not)
 
@@ -185,7 +216,7 @@ src/
   ratio.rs     SequenceMatcher.ratio over Unicode code points (the §9 crux)
   sha256.rs    vendored public-domain SHA-256 (FIPS 180-4)
   hash.rs      §8 normalization + SHA-256 body hashing
-  text.rs      ASCII whitespace + ASCII case-fold helpers
+  text.rs      ASCII whitespace + ASCII case-fold helpers, and the §5.7 split
   markers.rs   §3/§4 strict host-first grammar + discovery + rewrite
   code.rs      §3.3 fenced-code + §3.5 inline code-span mask (a marker in code
                is content)
@@ -203,6 +234,7 @@ tests/
   conformance.rs    loads conformance/{spec,gen,rows}/*.json (../../conformance)
                     rows is an optional profile this runner declines, and it is
                     loaded so the decline can be asserted rather than assumed
+  byte_order_mark.rs  §5.7 through the public functions the vectors cannot reach
   unit.rs           ports of test_lint.py / test_attach.py / stamp.test.js assertions
 ```
 
@@ -306,8 +338,8 @@ tests/
 
 `tests/conformance.rs` loads the shared corpus at `../../conformance` (spec/ then
 gen/ then the optional profile tiers, never tree/) and recomputes every vector,
-comparing with a 1e-9 float tolerance and identical key sets. **591/591 core
-corpus vectors pass** (351 hand-authored `spec/` + 240 generated `gen/`, 22 files),
+comparing with a 1e-9 float tolerance and identical key sets. **614/614 core
+corpus vectors pass** (374 hand-authored `spec/` + 240 generated `gen/`, 22 files),
 incl. every `seqmatch` vector (152, with non-BMP) to delta 0 and the `stamp`/`mint`
 write-path vectors shared with JS/Python. The optional profiles, `rows` (SPEC.md §5.6
 table-row identity and §3.4 carrier refusals, 34 vectors) and `items` (SPEC.md §5.5
@@ -321,6 +353,11 @@ findings, moves, Markdown tracking departures, deletion notes, and scope. The
 `preserve` category is the odd one: it holds the §11 instruction as plain prose
 rather than a computation, so this crate's `const` copy cannot drift from the npm
 and PyPI copies without failing here.
+
+The same file also puts one byte-order mark in front of every corpus document that
+does not already open with one, and asserts that no block, line, hash or finding
+changes and that each writer returns the same text behind the mark (§5.7). That sweep
+reads the text of the tree/ documents too, when the tier is present.
 
 ```sh
 cargo test          # conformance corpus + unit tests

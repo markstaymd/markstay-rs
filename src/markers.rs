@@ -42,7 +42,9 @@ pub struct Marker {
     /// 0-based byte column of the opener (`<!--` or `{/*`) in its
     /// LF-normalized line, which SPEC.md §3.5's span mask reads. Positional, like
     /// `line`. The Python reference counts code points here and the JavaScript
-    /// one UTF-16 code units.
+    /// one UTF-16 code units. It indexes the text the caller passed, so on line 1
+    /// of a document that opens with a byte-order mark (§5.7) it counts the mark's
+    /// three bytes, from [`crate::parse_document`] as from [`find_markers`].
     pub column: usize,
     pub malformed: bool,
     // Raw-relative spans used by write surgery. Keeping these on the parsed

@@ -5,11 +5,11 @@ use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::code::{code_lines, marker_outside_code};
+use crate::code::{code_lines_after_mark, marker_outside_code};
 use crate::hash::normalize_newlines;
 use crate::markers::{scan_marker_records, Marker, MarkerRecord};
 use crate::segment::{blank_frontmatter, segment_blank_line};
-use crate::text::ascii_trim;
+use crate::text::{ascii_trim, split_mark};
 
 /// A content block with its lexical marker tokens (SPEC.md §5 / §16).
 #[derive(Clone, Debug)]
@@ -110,10 +110,29 @@ pub(crate) fn strip_record_ranges<'a>(
 /// A chunk that is only markers attaches to the previous content block; a
 /// marker-only chunk with no preceding content block is an orphan (`index == -1`).
 ///
+/// One leading byte-order mark is set aside first (§5.7), so a document and the same
+/// document behind a mark have the same blocks. Only [`Marker::column`] tells them
+/// apart: it indexes `md` as passed, and so counts the mark on line 1.
+///
 /// CommonMark mode (§5.2) is deferred from the parser-free core; the mode is not
 /// a parameter here so an unknown mode is unrepresentable (rather than a runtime
 /// error, as in the JS/Python `mode=` string surface).
 pub fn parse_document(md: &str) -> Vec<Block> {
+    let (mark, rest) = split_mark(md);
+    let mut blocks = parse_after_mark(rest);
+    if !mark.is_empty() {
+        for marker in blocks.iter_mut().flat_map(|block| &mut block.markers) {
+            if marker.line == 1 {
+                marker.column += mark.len();
+            }
+        }
+    }
+    blocks
+}
+
+/// [`parse_document`] over text whose byte-order mark is already set aside. Columns
+/// index the text after the mark.
+pub(crate) fn parse_after_mark(md: &str) -> Vec<Block> {
     let normalized = normalize_newlines(md);
     let text = blank_frontmatter(&normalized).into_owned();
     // SPEC.md §3.3 and §3.5: text inside a fenced code block or a closed inline
@@ -121,7 +140,7 @@ pub fn parse_document(md: &str) -> Vec<Block> {
     // threaded, on the `blank_frontmatter` precedent, because neither segmenter
     // has a concept of a fence and `find_markers` is handed chunks. Blanking
     // preserves line numbers, so this mask indexes the caller's text too.
-    let code = code_lines(&text);
+    let code = code_lines_after_mark(&text);
     let chunks = segment_blank_line(&text);
     let document_records = document_marker_records(md, &normalized, &text);
     let active_records: Vec<MarkerRecord> = document_records

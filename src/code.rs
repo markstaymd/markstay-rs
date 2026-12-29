@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 
 use crate::hash::normalize_newlines;
 use crate::markers::{scan_marker_records, strip_markers, Marker, Syntax};
+use crate::text::split_mark;
 
 /// Fence geometry for one document (SPEC.md §3.3).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,7 +81,16 @@ fn fence_run(line: &str) -> Option<(u8, usize, &str)> {
 /// edge case: a marker-shaped string can sit in an opening fence's info string,
 /// where before §3.3 it was read as a marker and bound to whatever block preceded
 /// it.
+///
+/// `text` is a document, so one leading byte-order mark is set aside first (§5.7)
+/// and a fence behind it opens on line 1. A slice that itself begins with U+FEFF is
+/// read as a document too, although inside its own document that U+FEFF is text.
 pub fn fence_state(text: &str) -> FenceState {
+    fence_state_after_mark(split_mark(text).1)
+}
+
+/// [`fence_state`] over text whose byte-order mark is already set aside.
+pub(crate) fn fence_state_after_mark(text: &str) -> FenceState {
     let lf = normalize_newlines(text);
     let mut state = FenceState::default();
     let mut fence: Option<(u8, usize)> = None;
@@ -143,7 +153,8 @@ pub struct CodeMask {
 
 impl CodeMask {
     /// Build the mask from fence lines already computed over `text`, so a caller
-    /// that needs [`fence_state`]'s writer half does not scan twice.
+    /// that needs [`fence_state`]'s writer half does not scan twice. `text` starts
+    /// after a leading byte-order mark.
     pub(crate) fn from_fence(text: &str, fence: BTreeSet<usize>) -> Self {
         let lf = normalize_newlines(text);
         let spans = inline_code_spans(&lf, &fence);
@@ -167,9 +178,29 @@ impl CodeMask {
 /// inside a fenced code block, and the closed inline code spans. Text in either
 /// is content: a marker-shaped string there identifies no block, is hashed with
 /// the body (§8), and does not make its block stamped.
+///
+/// `text` is a document, so one leading byte-order mark is set aside before either
+/// scan (§5.7). The columns index `text` as it was passed: on line 1 of a marked
+/// document they count the mark's three bytes, as [`Marker::column`] does from
+/// [`crate::find_markers`] and from [`crate::parse_document`]. A slice that itself
+/// begins with U+FEFF is read as a document too, although inside its own document
+/// that U+FEFF is text.
 pub fn code_lines(text: &str) -> CodeMask {
+    let (mark, rest) = split_mark(text);
+    let mut code = code_lines_after_mark(rest);
+    if let Some(spans) = code.spans.get_mut(&1) {
+        for (start, end) in spans {
+            *start += mark.len();
+            *end += mark.len();
+        }
+    }
+    code
+}
+
+/// [`code_lines`] over text whose byte-order mark is already set aside.
+pub(crate) fn code_lines_after_mark(text: &str) -> CodeMask {
     let lf = normalize_newlines(text);
-    let fence = fence_state(&lf).inside;
+    let fence = fence_state_after_mark(&lf).inside;
     let spans = inline_code_spans(&lf, &fence);
     CodeMask { fence, spans }
 }
@@ -193,7 +224,9 @@ pub fn marker_outside_code(marker: &Marker, code: &CodeMask) -> bool {
 /// place: inside a fenced code block (§3.3) or a closed inline code span (§3.5),
 /// where §8 hashes them with the body. `code` is the document-level mask and
 /// `line_offset` the 0-based line index at which `text` begins in the document it
-/// was computed over; `text` begins at a line start, so columns agree too.
+/// was computed over; `text` begins at a line start, so columns agree too. With a
+/// mask from [`code_lines`], a `text` holding line 1 keeps the document's
+/// byte-order mark, because that line's columns count it.
 pub fn strip_markers_outside_code(text: &str, code: &CodeMask, line_offset: usize) -> String {
     if code.is_empty() {
         return strip_markers(text);
@@ -386,7 +419,8 @@ fn container_content(mut line: &[u8]) -> &[u8] {
 }
 
 /// The closed inline code spans whose content SPEC.md §3.5 makes content, over
-/// LF-normalized `lf` with its §3.3 fence lines `fence`.
+/// LF-normalized `lf` with its §3.3 fence lines `fence`. `lf` starts after a leading
+/// byte-order mark (§5.7), so a mark cannot hide a block opener on line 1.
 ///
 /// A left-to-right scan of each line, over stretches of lines that are neither
 /// blank nor inside a fence, since a code span crosses neither. A backtick run
@@ -527,14 +561,7 @@ fn inline_code_spans(lf: &str, fence: &BTreeSet<usize>) -> BTreeMap<usize, Vec<(
         offset += line.len() + 1;
         let line = line.as_bytes();
         let blank = line.iter().all(|&b| is_space_or_tab(b));
-        // A byte-order mark opening the document is no text to a renderer that
-        // strips it, as pandoc does, so it must not hide an HTML block opener.
-        let unmarked = if number == 1 {
-            line.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(line)
-        } else {
-            line
-        };
-        let content = container_content(unmarked);
+        let content = container_content(line);
         let opener = HtmlEnd::opened_by(content);
         if html_open {
             // A container can end under an open block and a new block start
